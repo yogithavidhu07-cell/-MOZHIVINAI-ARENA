@@ -1,95 +1,126 @@
 
 import time
+import json
 
 from intent_parser import parse_voice_command
 from game_controller import process_commands
 
+from game_vision import (
+    create_synthetic_screenshot,
+    load_screenshot,
+    get_roi_configuration,
+    create_synthetic_templates,
+    analyze_screenshot,
+    convert_numpy_types,
+)
 
-def run_mozhivinai(voice_input, game_state):
-    """Main integration pipeline."""
+
+def run_mozhivinai():
 
     start_time = time.time()
 
-    print("\n================================")
-    print("       MOZHIVINAI ARENA")
-    print("================================")
+    print("\n====================================")
+    print("         MOZHIVINAI ARENA")
+    print("====================================")
 
-    # STEP 1: Parse voice input
-    print("\n[1] Processing voice command...")
+    try:
+        # 1. Get test command
+        print("\n[1/5] Voice command input")
 
-    parsed_data = parse_voice_command(voice_input)
+        voice_input = input(
+            "\nEnter test command: "
+        ).strip()
 
-    print("Parsed commands:", parsed_data)
+        if not voice_input:
+            print("No command entered.")
+            return
 
-    if parsed_data.get("error"):
-        print("\nERROR:", parsed_data["error"])
-        return
+        print("\nRECOGNIZED INPUT:")
+        print(voice_input)
 
-    # STEP 2: Validate commands
-    print("\n[2] Validating commands...")
+        # 2. Parse command
+        print("\n[2/5] Parsing command...")
 
-    validation_output = process_commands(
-        parsed_data,
-        game_state
-    )
+        parsed_data = parse_voice_command(voice_input)
 
-    # STEP 3: Display results
-    print("\n[3] Validation Results")
-    print("--------------------------------")
+        print("\nINTENT PARSER OUTPUT:")
+        print(json.dumps(parsed_data, indent=4))
 
-    for item in validation_output["results"]:
+        if parsed_data.get("error"):
+            print("\nCommand parsing failed:")
+            print(parsed_data["error"])
+            return
 
-        command = item["command"]
-        result = item["validation"]
+        # 3. Generate synthetic game state
+        print("\n[3/5] Analysing synthetic game state...")
 
-        print(f"\nCard: {command['card']}")
-        print(f"Position: {command['position']}")
+        image_path = create_synthetic_screenshot()
+        image = load_screenshot(image_path)
 
-        if result["approved"]:
-            print("Status: APPROVED")
-            print("Mode:", result["mode"])
-            print("Reason:", result["reason"])
-        else:
-            print("Status: REJECTED")
-            print("Reason:", result["reason"])
+        card_rois, _, _ = get_roi_configuration(image)
 
-    # STEP 4: Processing time
-    end_time = time.time()
-    processing_time = (end_time - start_time) * 1000
+        templates = create_synthetic_templates(
+            image,
+            card_rois
+        )
 
-    print("\n--------------------------------")
-    print(f"Processing time: {processing_time:.2f} ms")
-    print("MOZHIVINAI processing completed.")
-    print("================================")
+        game_state = analyze_screenshot(
+            image,
+            frame_id=1,
+            templates=templates
+        )
+
+        game_state = convert_numpy_types(game_state)
+
+        print("\nVISION OUTPUT:")
+        print(json.dumps(game_state, indent=4))
+
+        # 4. Run decision engine
+        print("\n[4/5] Running decision engine...")
+
+        validation_output = process_commands(
+            parsed_data,
+            game_state
+        )
+
+        validation_output = convert_numpy_types(
+            validation_output
+        )
+
+        print("\nDECISION ENGINE OUTPUT:")
+        print(json.dumps(validation_output, indent=4))
+
+        # 5. Final summary
+        print("\n[5/5] Pipeline summary")
+
+        approved = sum(
+            1
+            for item in validation_output.get("results", [])
+            if item.get("validation", {}).get("approved")
+        )
+
+        total = len(validation_output.get("results", []))
+
+        total_time = (time.time() - start_time) * 1000
+
+        print("\n====================================")
+        print("          FINAL SUMMARY")
+        print("====================================")
+
+        print(f"Commands processed: {total}")
+        print(f"Commands approved:  {approved}")
+        print(f"Commands rejected:  {total - approved}")
+        print(f"Total runtime:      {total_time:.2f} ms")
+
+        print("\nMODE: SIMULATION ONLY")
+        print("No real game actions were executed.")
+        print("====================================")
+
+    except Exception as error:
+
+        print("\nPIPELINE ERROR:")
+        print(f"{type(error).__name__}: {error}")
 
 
 if __name__ == "__main__":
-
-    # TEST DATA ONLY
-    # Later this will come from Member 3's game_vision.py.
-
-    test_game_state = {
-        "hand": [
-            "valkyrie",
-            "fireball",
-            "knight",
-            "arrows"
-        ],
-        "elixir": 7,
-        "timestamp": time.time(),
-        "hand_confidence": 0.95,
-        "elixir_confidence": 0.95
-    }
-
-    # TEST VOICE INPUT
-    # Later this will come from Member 1's voice_engine.py.
-
-    test_voice_input = (
-        "Play Valkyrie at middle "
-        "then Fireball at right bridge"
-    )
-
-    run_mozhivinai(
-        test_voice_input,
-        test_game_state
-    )
+    run_mozhivinai()

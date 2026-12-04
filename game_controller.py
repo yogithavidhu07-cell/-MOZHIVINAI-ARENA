@@ -1,8 +1,10 @@
-
 import time
+import json
 
+# ==========================================
+# CARD ELIXIR COSTS
+# ==========================================
 
-# Clash Royale card elixir costs
 CARD_COSTS = {
     "knight": 3,
     "archers": 3,
@@ -30,55 +32,97 @@ VALID_POSITIONS = [
     "right"
 ]
 
-# Maximum age allowed for a vision state
 MAX_STATE_AGE_SECONDS = 2.0
+MIN_CONFIDENCE = 0.70
 
 
-def validate_game_state(game_state):
-    """Check whether the vision data is reliable and recent."""
+# ==========================================
+# NORMALIZE VISION DATA
+# ==========================================
 
-    if not isinstance(game_state, dict):
-        return False, "Invalid game state"
+def normalize_game_state(data):
 
-    hand = game_state.get("hand")
-    elixir = game_state.get("elixir")
-    timestamp = game_state.get("timestamp")
+    if not isinstance(data, dict):
+        return None, "Invalid vision data"
 
-    if not isinstance(hand, (list, tuple)):
-        return False, "Card hand data missing"
+    # Check game state
+    if data.get("game_state") != "active":
+        return None, "Game state is not active"
 
-    if len(hand) != 4:
-        return False, "Expected four detected cards"
+    raw_hand = data.get("hand")
+    raw_elixir = data.get("elixir")
+    timestamp = data.get("timestamp")
+
+    if not isinstance(raw_hand, list) or len(raw_hand) != 4:
+        return None, "Expected four detected cards"
+
+    if not isinstance(raw_elixir, dict):
+        return None, "Elixir data missing"
+
+    # Extract card names and confidence
+    hand = []
+
+    for item in raw_hand:
+
+        if not isinstance(item, dict):
+            return None, "Invalid card detection format"
+
+        card_name = item.get("card_name")
+        confidence = item.get("confidence", 0)
+
+        if not card_name:
+            return None, "One or more cards are unknown"
+
+        if confidence < MIN_CONFIDENCE:
+            return None, "Card detection confidence too low"
+
+        hand.append(card_name.lower().strip())
+
+    # Extract elixir value and confidence
+    elixir = raw_elixir.get("value")
+    elixir_confidence = raw_elixir.get("confidence", 0)
 
     if not isinstance(elixir, (int, float)):
-        return False, "Elixir data missing"
+        return None, "Invalid elixir value"
 
     if not 0 <= elixir <= 10:
-        return False, "Invalid elixir value"
+        return None, "Elixir must be between 0 and 10"
 
-    if timestamp is None:
-        return False, "Vision timestamp missing"
+    if elixir_confidence < MIN_CONFIDENCE:
+        return None, "Elixir confidence too low"
+
+    # Check timestamp
+    if not isinstance(timestamp, (int, float)):
+        return None, "Vision timestamp missing"
 
     age = time.time() - timestamp
 
     if age < 0 or age > MAX_STATE_AGE_SECONDS:
-        return False, "Vision data is outdated"
+        return None, "Vision data is outdated"
 
-    # Optional confidence checks
-    if game_state.get("hand_confidence", 1.0) < 0.70:
-        return False, "Card detection confidence too low"
+    normalized = {
+        "hand": hand,
+        "elixir": elixir,
+        "timestamp": timestamp
+    }
 
-    if game_state.get("elixir_confidence", 1.0) < 0.70:
-        return False, "Elixir detection confidence too low"
+    return normalized, "Game state valid"
 
-    return True, "Game state valid"
 
+# ==========================================
+# VALIDATE ONE COMMAND
+# ==========================================
 
 def validate_command(command, game_state):
-    """Validate one parsed command against the current game state."""
 
-    card = command.get("card")
-    position = command.get("position")
+    if not isinstance(command, dict):
+        return {
+            "approved": False,
+            "reason": "Invalid command format"
+        }
+
+    card = str(command.get("card", "")).lower().strip()
+    position = str(command.get("position", "")).lower().strip()
 
     if not command.get("valid_format", False):
         return {
@@ -98,15 +142,16 @@ def validate_command(command, game_state):
             "reason": "Invalid arena position"
         }
 
-    state_valid, message = validate_game_state(game_state)
+    normalized, message = normalize_game_state(game_state)
 
-    if not state_valid:
+    if normalized is None:
         return {
             "approved": False,
             "reason": message
         }
 
-    hand = [item.lower() for item in game_state["hand"]]
+    hand = normalized["hand"]
+    available_elixir = normalized["elixir"]
 
     if card not in hand:
         return {
@@ -115,7 +160,6 @@ def validate_command(command, game_state):
         }
 
     required_elixir = CARD_COSTS[card]
-    available_elixir = game_state["elixir"]
 
     if available_elixir < required_elixir:
         return {
@@ -136,19 +180,28 @@ def validate_command(command, game_state):
     }
 
 
+# ==========================================
+# PROCESS MULTIPLE COMMANDS
+# ==========================================
+
 def process_commands(parsed_data, game_state):
-    """Validate multiple commands and return their results."""
 
     results = []
 
     if parsed_data.get("error"):
+
         return {
             "results": [],
             "error": parsed_data["error"]
         }
 
     for command in parsed_data.get("commands", []):
-        result = validate_command(command, game_state)
+
+        result = validate_command(
+            command,
+            game_state
+        )
+
         results.append({
             "command": command,
             "validation": result
@@ -160,21 +213,41 @@ def process_commands(parsed_data, game_state):
     }
 
 
+# ==========================================
+# TEST
+# ==========================================
+
 if __name__ == "__main__":
 
-    # TEST DATA ONLY — replace with actual vision module output
+    # Simulated vision-module output
     test_game_state = {
-        "hand": ["valkyrie", "fireball", "knight", "arrows"],
-        "elixir": 7,
+        "game_state": "active",
+        "frame_id": 1,
         "timestamp": time.time(),
-        "hand_confidence": 0.95,
-        "elixir_confidence": 0.95
+
+        "hand": [
+            {"card_name": "knight", "confidence": 1.0},
+            {"card_name": "fireball", "confidence": 1.0},
+            {"card_name": "hog rider", "confidence": 1.0},
+            {"card_name": "arrows", "confidence": 1.0}
+        ],
+
+        "elixir": {
+            "value": 7,
+            "confidence": 0.9
+        },
+
+        "arena": {
+            "left_bridge": True,
+            "right_bridge": True,
+            "middle": True
+        }
     }
 
     test_commands = {
         "commands": [
             {
-                "card": "valkyrie",
+                "card": "knight",
                 "position": "middle",
                 "valid_format": True
             },
@@ -187,7 +260,14 @@ if __name__ == "__main__":
         "error": None
     }
 
-    output = process_commands(test_commands, test_game_state)
+    output = process_commands(
+        test_commands,
+        test_game_state
+    )
+
+    print("\nMOZHIVINAI ARENA")
+    print("DECISION ENGINE RESULTS")
+    print("-----------------------")
 
     for item in output["results"]:
-        print(item)
+        print(json.dumps(item, indent=4))

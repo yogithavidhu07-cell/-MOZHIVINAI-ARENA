@@ -1,24 +1,10 @@
 
 import re
-
-CARD_NAMES = [
-    "knight", "archers", "giant", "goblin",
-    "valkyrie", "fireball", "arrows", "musketeer",
-    "mini pekka", "wizard", "witch", "pekka",
-    "hog rider", "skeleton army", "zap", "baby dragon"
-]
-
-POSITIONS = [
-    "left bridge",
-    "right bridge",
-    "middle",
-    "left",
-    "right"
-]
+from voice_engine import VoiceEngine
 
 
 def extract_text(voice_input):
-    """Extract recognised text from voice module output."""
+    """Extract recognized speech from the voice engine."""
 
     if isinstance(voice_input, dict):
         if voice_input.get("valid") is False:
@@ -39,30 +25,9 @@ def extract_text(voice_input):
     return None
 
 
-def parse_single_command(text):
-    text = text.lower().strip()
-
-    card = next(
-        (name for name in sorted(CARD_NAMES, key=len, reverse=True)
-         if re.search(r"\b" + re.escape(name) + r"\b", text)),
-        None
-    )
-
-    position = next(
-        (pos for pos in sorted(POSITIONS, key=len, reverse=True)
-         if re.search(r"\b" + re.escape(pos) + r"\b", text)),
-        None
-    )
-
-    return {
-        "card": card,
-        "position": position,
-        "valid_format": card is not None and position is not None,
-        "original_text": text
-    }
-
-
 def parse_voice_command(voice_input):
+    """Convert recognized speech into decision-engine format."""
+
     text = extract_text(voice_input)
 
     if not text:
@@ -71,12 +36,57 @@ def parse_voice_command(voice_input):
             "error": "No valid speech recognised"
         }
 
+    voice_parser = VoiceEngine()
+
+    # Split multiple commands.
     parts = re.split(r"\s+then\s+", text, flags=re.IGNORECASE)
 
-    commands = [
-        parse_single_command(part)
-        for part in parts if part.strip()
-    ]
+    commands = []
+
+    for index, part in enumerate(parts):
+
+        part = part.strip()
+
+        if not part:
+            continue
+
+        # Allow a repeated play action to be implied
+        # in later parts of a multi-command instruction.
+        if index > 0 and not re.match(
+            r"^(play|place|deploy|drop|defend|attack|stop|cancel)\b",
+            part,
+            flags=re.IGNORECASE
+        ):
+            part = "play " + part
+
+        parsed = voice_parser.parse_command(part)
+
+        card = parsed.get("card")
+        position = parsed.get("placement")
+
+        # The decision engine uses "middle", not "center".
+        if position == "center":
+            position = "middle"
+
+        valid_format = (
+            parsed.get("valid", False)
+            and parsed.get("action") == "play"
+            and card is not None
+            and position in {
+                "left bridge",
+                "right bridge",
+                "middle",
+                "left",
+                "right"
+            }
+        )
+
+        commands.append({
+            "card": card,
+            "position": position,
+            "valid_format": valid_format,
+            "original_text": part
+        })
 
     return {
         "commands": commands,
@@ -85,5 +95,13 @@ def parse_voice_command(voice_input):
 
 
 if __name__ == "__main__":
-    sample = "Play Valkyrie at middle then Fireball at right bridge"
-    print(parse_voice_command(sample))
+
+    samples = [
+        "play knight at middle",
+        "play knight at middle then fireball at right bridge",
+        "play valkyrie at left bridge"
+    ]
+
+    for sample in samples:
+        print("\nInput:", sample)
+        print(parse_voice_command(sample))
