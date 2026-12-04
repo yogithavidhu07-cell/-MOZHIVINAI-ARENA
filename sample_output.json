@@ -1,0 +1,8 @@
+{
+  "action": "play",
+  "card": "knight",
+  "placement": "bridge",
+  "confidence": 0.9,
+  "raw_text": "play knight at bridge",
+  "valid": true
+}
