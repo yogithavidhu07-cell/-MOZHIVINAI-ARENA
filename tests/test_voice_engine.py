@@ -1,5 +1,6 @@
 import unittest
 
+from unittest.mock import Mock, patch
 from voice_engine import CARD_ALIASES, CARD_NAMES, VoiceEngine
 
 
@@ -145,3 +146,29 @@ class TestVoiceEngineParser(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestVoiceEngineRecognition(unittest.TestCase):
+    def test_recognize_audio_returns_text_from_vosk(self):
+        engine = VoiceEngine()
+        engine.model = Mock()  # Simulate a loaded Vosk model
+
+        mock_recognizer = Mock()
+        mock_recognizer.FinalResult.return_value = '{"text": "play knight"}'
+
+        with patch(
+            "voice_engine.KaldiRecognizer",
+            return_value=mock_recognizer,
+        ):
+            result = engine.recognize_audio(b"fake audio bytes")
+
+        self.assertEqual(result, "play knight")
+        mock_recognizer.AcceptWaveform.assert_called_once_with(
+            b"fake audio bytes"
+        )
+        mock_recognizer.FinalResult.assert_called_once()
+
+    def test_recognize_audio_requires_loaded_model(self):
+        engine = VoiceEngine()
+
+        with self.assertRaises(RuntimeError):
+            engine.recognize_audio(b"fake audio bytes")
