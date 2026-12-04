@@ -34,27 +34,166 @@ MICROPHONE_DEVICE = 1
 BLOCK_SIZE = 4000
 DEFAULT_CONFIDENCE_THRESHOLD = 70
 
-# Starter vocabulary. Add or modify cards and aliases as needed.
-CARD_ALIASES = {
-    "archers": ["archer", "archers"],
-    "arrows": ["arrow", "arrows"],
+
+# Base card names. Hero and Evolution forms resolve to these same names.
+CARD_NAMES = [
+    "archer queen",
+    "archers",
+    "arrows",
+    "baby dragon",
+    "balloon",
+    "bandit",
+    "barbarian barrel",
+    "barbarian hut",
+    "barbarians",
+    "bats",
+    "battle healer",
+    "battle ram",
+    "berserker",
+    "bomb tower",
+    "bomber",
+    "bowler",
+    "boss bandit",
+    "cannon",
+    "cannon cart",
+    "clone",
+    "dark prince",
+    "dart goblin",
+    "dagger duchess",
+    "earthquake",
+    "electro dragon",
+    "electro giant",
+    "electro spirit",
+    "electro wizard",
+    "elite barbarians",
+    "elixir collector",
+    "elixir golem",
+    "executioner",
+    "fire spirit",
+    "fireball",
+    "fisherman",
+    "flying machine",
+    "freeze",
+    "furnace",
+    "giant",
+    "giant skeleton",
+    "giant snowball",
+    "goblin barrel",
+    "goblin cage",
+    "goblin demolisher",
+    "goblin drill",
+    "goblin gang",
+    "goblin giant",
+    "goblin hut",
+    "goblin machine",
+    "goblins",
+    "goblinstein",
+    "golden knight",
+    "golem",
+    "graveyard",
+    "guards",
+    "heal spirit",
+    "hog rider",
+    "hunter",
+    "ice golem",
+    "ice spirit",
+    "ice wizard",
+    "inferno dragon",
+    "inferno tower",
+    "knight",
+    "lava hound",
+    "lightning",
+    "little prince",
+    "lumberjack",
+    "magic archer",
+    "mega minion",
+    "mega knight",
+    "mighty miner",
+    "miner",
+    "mini pekka",
+    "minion giant",
+    "minion horde",
+    "minions",
+    "mirror",
+    "monk",
+    "mother witch",
+    "mortar",
+    "musketeer",
+    "night witch",
+    "pekka",
+    "phoenix",
+    "poison",
+    "prince",
+    "princess",
+    "rage",
+    "ram rider",
+    "rascals",
+    "rocket",
+    "ronin",
+    "royal chef",
+    "royal delivery",
+    "royal ghost",
+    "royal giant",
+    "royal hogs",
+    "royal recruits",
+    "skeleton army",
+    "skeleton barrel",
+    "skeleton dragons",
+    "skeleton king",
+    "skeletons",
+    "sparky",
+    "spear goblins",
+    "spirit empress",
+    "suspicious bush",
+    " tesla".strip(),
+    "the log",
+    "three musketeers",
+    "tombstone",
+    "tornado",
+    "valkyrie",
+    "vines",
+    "void",
+    "wall breakers",
+    "witch",
+    "wizard",
+    "x bow",
+    "zap",
+    "zappies",
+]
+
+# Tower Troops are kept separate from deployable cards.
+TOWER_TROOPS = [
+    "cannoneer",
+    "dagger duchess",
+    "royal chef",
+    "tower princess",
+]
+
+
+# Canonical card -> known speech aliases.
+# All cards automatically include their canonical name as an alias.
+CARD_ALIASES: dict[str, list[str]] = {
+    card: [card] for card in CARD_NAMES
+}
+
+CARD_ALIASES.update({
+    "arrows": ["arrows", "arrow"],
     "baby dragon": ["baby dragon", "baby drago"],
-    "balloon": ["balloon"],
     "barbarian barrel": ["barbarian barrel", "barrel"],
     "barbarians": ["barbarian", "barbarians"],
+    "electro spirit": ["electro spirit", "electric spirit"],
     "fireball": ["fireball", "fire ball"],
-    "giant": ["giant"],
     "goblin barrel": ["goblin barrel"],
     "goblins": ["goblin", "goblins"],
     "knight": ["knight", "night"],
-    "mini pekka": ["mini pekka", "mini pecka"],
-    "musketeer": ["musketeer", "musket ear"],
-    "pekka": ["pekka", "pecka"],
+    "mini pekka": ["mini pekka", "mini pecka", "mini p e k k a"],
+    "pekka": ["pekka", "pecka", "p e k k a"],
     "skeleton army": ["skeleton army", "skelly army"],
     "skeletons": ["skeleton", "skeletons"],
     "the log": ["the log", "log"],
-    "witch": ["witch"],
-}
+    "x bow": ["x bow", "crossbow", "x-bow"],
+})
+
 
 PLACEMENT_ALIASES = {
     "left": ["left", "left side"],
@@ -65,6 +204,7 @@ PLACEMENT_ALIASES = {
     "right bridge": ["right bridge", "right side bridge"],
     "behind king tower": ["behind king tower", "back"],
 }
+
 
 ACTION_ALIASES = {
     "play": ["play", "place", "deploy", "drop"],
@@ -81,21 +221,30 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _build_alias_choices(alias_map: dict[str, list[str]]) -> dict[str, str]:
+    """Build normalized alias -> canonical-value mapping."""
+    choices: dict[str, str] = {}
+
+    for canonical, aliases in alias_map.items():
+        for alias in aliases:
+            normalized_alias = normalize_text(alias)
+            if normalized_alias:
+                choices[normalized_alias] = canonical
+
+    return choices
+
+
 def _match_alias(
     phrase: str,
     alias_map: dict[str, list[str]],
     threshold: int = DEFAULT_CONFIDENCE_THRESHOLD,
 ) -> tuple[str | None, float]:
-    """Match a phrase to a canonical value using its known aliases."""
+    """Match a complete phrase against known aliases."""
     normalized = normalize_text(phrase)
     if not normalized:
         return None, 0.0
 
-    choices: dict[str, str] = {}
-    for canonical, aliases in alias_map.items():
-        for alias in aliases:
-            choices[normalize_text(alias)] = canonical
-
+    choices = _build_alias_choices(alias_map)
     match = process.extractOne(
         normalized,
         choices.keys(),
@@ -106,10 +255,59 @@ def _match_alias(
         return None, 0.0
 
     matched_alias, score, _ = match
+
     if score < threshold:
         return None, score / 100.0
 
     return choices[matched_alias], score / 100.0
+
+
+def _find_alias_in_text(
+    text: str,
+    alias_map: dict[str, list[str]],
+) -> tuple[str | None, float, str | None]:
+    """
+    Find the longest exact alias contained in the recognized text.
+
+    Returns:
+        canonical value, confidence, matched alias
+    """
+    normalized = normalize_text(text)
+    choices = _build_alias_choices(alias_map)
+
+    # Longer aliases first, so "skeleton army" is checked before "skeleton".
+    for alias in sorted(choices, key=len, reverse=True):
+        pattern = rf"\b{re.escape(alias)}\b"
+        if re.search(pattern, normalized):
+            return choices[alias], 0.95, alias
+
+    return None, 0.0, None
+
+
+def _remove_phrase(text: str, phrase: str | None) -> str:
+    """Remove one matched phrase from text."""
+    if not phrase:
+        return text
+
+    return normalize_text(
+        re.sub(rf"\b{re.escape(phrase)}\b", " ", text)
+    )
+
+
+def _card_aliases_with_variants() -> dict[str, list[str]]:
+    """Add Hero/Evolution wording as aliases of each base card."""
+    aliases = {
+        canonical: list(values)
+        for canonical, values in CARD_ALIASES.items()
+    }
+
+    for canonical in CARD_NAMES:
+        aliases.setdefault(canonical, [canonical])
+
+        for prefix in ("hero", "evolved", "evolution"):
+            aliases[canonical].append(f"{prefix} {canonical}")
+
+    return aliases
 
 
 class VoiceEngine:
@@ -152,87 +350,73 @@ class VoiceEngine:
         if not normalized:
             return result
 
-        # Find an action in the recognized phrase.
-        action, action_score = _match_alias(
+        action, action_score, action_alias = _find_alias_in_text(
             normalized,
             ACTION_ALIASES,
-            self.confidence_threshold,
         )
 
-        # Try matching a card name against the full phrase first.
-        card, card_score = _match_alias(
+        card_aliases = _card_aliases_with_variants()
+        card, card_score, card_alias = _find_alias_in_text(
             normalized,
-            CARD_ALIASES,
-            self.confidence_threshold,
+            card_aliases,
         )
 
-        # If full-phrase matching fails, search for known card aliases
-        # within the phrase.
-        if card is None:
-            for canonical, aliases in CARD_ALIASES.items():
-                for alias in aliases:
-                    alias_text = normalize_text(alias)
-                    if re.search(
-                        rf"\b{re.escape(alias_text)}\b",
-                        normalized,
-                    ):
-                        card = canonical
-                        card_score = 0.9
-                        break
-                if card is not None:
-                    break
-
-        # Look for a known placement phrase.
-        placement, placement_score = _match_alias(
+        placement, placement_score, placement_alias = _find_alias_in_text(
             normalized,
             PLACEMENT_ALIASES,
-            self.confidence_threshold,
         )
 
-        if placement is None:
-            for canonical, aliases in PLACEMENT_ALIASES.items():
-                for alias in aliases:
-                    alias_text = normalize_text(alias)
-                    if re.search(
-                        rf"\b{re.escape(alias_text)}\b",
-                        normalized,
-                    ):
-                        placement = canonical
-                        placement_score = 0.9
-                        break
-                if placement is not None:
-                    break
+        # Fuzzy matching is only used if an exact alias was not found.
+        if action is None:
+            action, action_score = _match_alias(
+                normalized,
+                ACTION_ALIASES,
+                self.confidence_threshold,
+            )
 
-        # Avoid interpreting a card-only command as an action.
+        if card is None:
+            card, card_score = _match_alias(
+                normalized,
+                card_aliases,
+                self.confidence_threshold,
+            )
+
+        if placement is None:
+            placement, placement_score = _match_alias(
+                normalized,
+                PLACEMENT_ALIASES,
+                self.confidence_threshold,
+            )
+
+        # If a card is named without an action, treat it as a play command.
         if action is None and card is not None:
             action = "play"
             action_score = 0.75
 
-        result.update(
-            {
-                "action": action,
-                "card": card,
-                "placement": placement,
-                "confidence": round(
-                    min(
-                        score
-                        for score in (
-                            action_score if action else 1.0,
-                            card_score if card else 1.0,
-                            placement_score if placement else 1.0,
-                        )
-                    ),
-                    2,
-                ),
-            }
-        )
-
-        # A command is valid only when an action is identified.
-        # Play commands also require a recognized card.
+        # Do not mark a play command valid unless a card was recognized.
         if action == "play":
             result["valid"] = card is not None
         elif action in {"defend", "attack", "stop"}:
             result["valid"] = True
+
+        confidence_values = [
+            score
+            for score, present in (
+                (action_score, action is not None),
+                (card_score, card is not None),
+                (placement_score, placement is not None),
+            )
+            if present
+        ]
+
+        confidence = min(confidence_values) if confidence_values else 0.0
+
+        result.update({
+            "action": action,
+            "card": card,
+            "placement": placement,
+            "confidence": round(confidence, 2),
+        })
 
         return result
 
@@ -248,7 +432,7 @@ class VoiceEngine:
         return response.get("text", "").strip()
 
     def listen_once(self, duration: float = 4.0) -> str:
-        """Record from microphone device 1 and return recognized text."""
+        """Record from the configured microphone and return recognized text."""
         if self.model is None:
             raise RuntimeError("Call load_model() before listening.")
 
