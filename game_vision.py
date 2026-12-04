@@ -42,18 +42,18 @@ CARD_CONFIDENCE_THRESHOLD = 0.75
 # These must be calibrated for actual game screenshots.
 
 CARD_ROIS = [
-    (30, 1030, 175, 1200),
-    (200, 1030, 345, 1200),
-    (370, 1030, 515, 1200),
-    (540, 1030, 685, 1200)
+    (137, 590, 226, 679),
+    (230, 590, 318, 679),
+    (322, 590, 410, 679),
+    (414, 590, 503, 679)
 ]
 
-ELIXIR_ROI = (160, 930, 560, 970)
+ELIXIR_ROI = (145, 683, 465, 710)
 
 ARENA_ROIS = {
-    "left_bridge": (100, 580, 230, 680),
-    "right_bridge": (490, 580, 620, 680),
-    "middle": (230, 480, 490, 780)
+    "left_bridge": (125, 278, 183, 322),
+    "right_bridge": (350, 278, 409, 322),
+    "middle": (110, 150, 420, 510)
 }
 
 # Used for identifying purple elixir colour in HSV.
@@ -65,23 +65,32 @@ PURPLE_UPPER = np.array([170, 255, 255])
 # FUNCTION 1: LOAD SCREENSHOT
 # =====================================================
 
+
 def load_screenshot(image_path):
 
     """
-    Loads a screenshot using OpenCV.
+    Loads a screenshot safely.
 
-    Returns:
-        Image as a NumPy array.
+    Handles missing and unreadable image files.
     """
 
+    # Check whether the file exists
+    if not os.path.isfile(image_path):
+        raise FileNotFoundError(
+            f"Screenshot file not found: {image_path}"
+        )
+
+    # Load the image
     image = cv2.imread(image_path)
 
+    # Check whether OpenCV could read it
     if image is None:
-        raise FileNotFoundError(
-            f"Could not load screenshot: {image_path}"
+        raise ValueError(
+            f"Unable to read screenshot: {image_path}"
         )
 
     return image
+
 
 
 # =====================================================
@@ -490,55 +499,55 @@ def estimate_elixir(image):
 
 
 def detect_arena(image):
-
     """
-    Detects the configured arena regions.
-
-    For our synthetic fixture:
-    - Bridges are grey.
-    - Middle arena is green.
-
-    This is a test-specific visual heuristic.
-    Real gameplay requires calibration.
+    Detects bridges using brown wooden pixel regions.
+    Coordinates are based on the 529x712 test screenshot.
     """
 
-    arena = {}
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
 
-    for region_name, roi_coordinates in ARENA_ROIS.items():
+    # Brown/wood colour range
+    lower_wood = np.array([5, 45, 35])
+    upper_wood = np.array([25, 255, 230])
 
-        region = get_roi(image, roi_coordinates)
+    wood_mask = cv2.inRange(
+        hsv, lower_wood, upper_wood
+    )
 
-        if region is None or region.size == 0:
-            arena[region_name] = False
-            continue
+    # Approximate bridge regions
+    left_bridge_roi = wood_mask[280:320, 130:180]
+    right_bridge_roi = wood_mask[280:320, 355:405]
 
-        hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+    # Calculate percentage of wooden pixels
+    left_ratio = np.count_nonzero(left_bridge_roi) / left_bridge_roi.size
+    right_ratio = np.count_nonzero(right_bridge_roi) / right_bridge_roi.size
 
-        saturation = hsv[:, :, 1]
-        brightness = hsv[:, :, 2]
+    left_bridge = left_ratio > 0.08
+    right_bridge = right_ratio > 0.08
 
-        if "bridge" in region_name:
+    # Detect the central arena using colour variation
+    middle_roi = image[150:510, 110:420]
+    middle_hsv = cv2.cvtColor(
+        middle_roi, cv2.COLOR_BGR2HSV
+    )
 
-            # Grey bridge pixels have low saturation
-            # and moderate brightness.
-            neutral_pixels = (
-                (saturation < 35) &
-                (brightness > 60) &
-                (brightness < 200)
-            )
+    saturated_pixels = cv2.inRange(
+        middle_hsv,
+        np.array([0, 35, 40]),
+        np.array([179, 255, 255])
+    )
 
-            detected_ratio = np.mean(neutral_pixels)
+    middle = (
+        np.count_nonzero(saturated_pixels)
+        / saturated_pixels.size
+    ) > 0.20
 
-        else:
+    return {
+        "left_bridge": bool(left_bridge),
+        "right_bridge": bool(right_bridge),
+        "middle": bool(middle)
+    }
 
-            # Green arena has sufficient saturation.
-            saturated_pixels = saturation > 35
-
-            detected_ratio = np.mean(saturated_pixels)
-
-        arena[region_name] = bool(detected_ratio > 0.50)
-
-    return arena
 
 
 
@@ -815,7 +824,13 @@ def main():
         image_path = create_synthetic_screenshot()
 
     # Load screenshot.
-    image = load_screenshot(image_path)
+    try:
+       image = load_screenshot(image_path)
+
+    except (FileNotFoundError, ValueError) as error:
+       print("\nERROR:", error)
+       print("Please provide a valid screenshot.")
+       return
 
     print("\nScreenshot loaded.")
 

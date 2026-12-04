@@ -1,46 +1,35 @@
 
 import cv2
-import numpy as np
 import os
 
-TEMPLATE_DIR = "card_templates"
+# Load the real Clash Royale screenshot
+image_path = "sample_screenshots/real_battle.png"
+image = cv2.imread(image_path)
 
-os.makedirs(TEMPLATE_DIR, exist_ok=True)
+if image is None:
+    raise FileNotFoundError("Could not load real_battle.png")
 
-# These names must match the synthetic screenshot.
-card_names = [
-    "Knight",
-    "Fireball",
-    "Hog Rider",
-    "Arrows"
-]
+# Create template folder if it doesn't exist
+os.makedirs("card_templates", exist_ok=True)
 
-for card_name in card_names:
+# Approximate card positions from your screenshot
+card_rois = {
+    "Goblin_Barrel": (137, 590, 226, 679),
+    "Goblin_Hut": (230, 590, 318, 679),
+    "Baby_Dragon": (322, 590, 410, 679),
+    "Barbarians": (414, 590, 503, 679)
+}
 
-    # Same dimensions as the card ROI
-    card = np.zeros((170, 145, 3), dtype=np.uint8)
+for card_name, (x1, y1, x2, y2) in card_rois.items():
+    card = image[y1:y2, x1:x2]
 
-    # Same background colour as synthetic screenshot
-    card[:] = (180, 160, 120)
+    if card.size == 0:
+        print("Could not crop:", card_name)
+        continue
 
-    # Same text style and position
-    cv2.putText(
-        card,
-        card_name,
-        (8, 90),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        (0, 0, 0),
-        2
-    )
+    output_path = f"card_templates/{card_name}.png"
+    cv2.imwrite(output_path, card)
 
-    file_path = os.path.join(
-        TEMPLATE_DIR,
-        card_name + ".png"
-    )
+    print("Template saved:", output_path)
 
-    cv2.imwrite(file_path, card)
-
-    print("Created:", file_path)
-
-print("\nAll matching synthetic templates created!")
+print("\nAll four card templates created!")
