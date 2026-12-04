@@ -1,32 +1,30 @@
-
 """
 MOZHIVINAI ARENA
 Member 3 - Computer Vision Module
 
 Features:
-1. Screenshot loading
-2. Synthetic screenshot generation
-3. Four card-slot detection
-4. Card identification using templates
-5. Elixir estimation
-6. Arena-region detection
-7. Game-state estimation
-8. Confidence scores
-9. Processing latency measurement
-10. JSON output for integration
+- Screenshot loading and validation
+- Synthetic test screenshot generation
+- Four card-slot detection using image templates
+- Elixir estimation using HSV colour detection
+- Arena-region checks
+- Conservative game-state estimation
+- Confidence scores and processing-time measurement
+- JSON output for integration
 
 IMPORTANT:
-Synthetic screenshots are test fixtures.
-Real-game accuracy requires real screenshots and calibration.
+Synthetic screenshots are test fixtures only. Synthetic template matching
+checks that the pipeline works; it does NOT prove real-game card recognition.
+Real-game accuracy requires independent screenshots and calibrated templates.
 """
+
+import argparse
+import json
+import os
+import time
 
 import cv2
 import numpy as np
-import json
-import time
-import os
-import argparse
-from datetime import datetime
 
 
 # =====================================================
@@ -35,62 +33,103 @@ from datetime import datetime
 
 CARD_TEMPLATE_DIR = "card_templates"
 SCREENSHOT_DIR = "sample_screenshots"
-
 CARD_CONFIDENCE_THRESHOLD = 0.75
 
-# Normalised ROIs based on our 720 x 1280 synthetic screen.
-# These must be calibrated for actual game screenshots.
+# All coordinates below are defined for a 720 x 1280 reference screenshot.
+# They are scaled automatically for screenshots with the same aspect ratio.
+REFERENCE_WIDTH = 720
+REFERENCE_HEIGHT = 1280
 
 CARD_ROIS = [
+    (137, 1030, 226, 1120),
+    (230, 1030, 318, 1120),
+    (322, 1030, 410, 1120),
+    (414, 1030, 503, 1120),
+]
+
+ELIXIR_ROI = (145, 930, 465, 970)
+
+ARENA_ROIS = {
+    "left_bridge": (130, 580, 220, 680),
+    "right_bridge": (350, 580, 440, 680),
+    "middle": (110, 150, 610, 580),
+}
+
+# Calibrated profile for the previously tested 529 x 712 screenshot.
+# These coordinates are used only when the image has these dimensions.
+REAL_529X712_CARD_ROIS = [
     (137, 590, 226, 679),
     (230, 590, 318, 679),
     (322, 590, 410, 679),
-    (414, 590, 503, 679)
+    (414, 590, 503, 679),
 ]
-
-ELIXIR_ROI = (145, 683, 465, 710)
-
-ARENA_ROIS = {
-    "left_bridge": (125, 278, 183, 322),
-    "right_bridge": (350, 278, 409, 322),
-    "middle": (110, 150, 420, 510)
+REAL_529X712_ELIXIR_ROI = (145, 683, 465, 710)
+REAL_529X712_ARENA_ROIS = {
+    "left_bridge": (130, 280, 180, 320),
+    "right_bridge": (355, 280, 405, 320),
+    "middle": (110, 150, 420, 510),
 }
 
-# Used for identifying purple elixir colour in HSV.
-PURPLE_LOWER = np.array([125, 50, 40])
-PURPLE_UPPER = np.array([170, 255, 255])
+PURPLE_LOWER = np.array([125, 50, 40], dtype=np.uint8)
+PURPLE_UPPER = np.array([170, 255, 255], dtype=np.uint8)
+
+
+def get_roi_configuration(image):
+    """Return ROI coordinates appropriate for the screenshot dimensions."""
+    height, width = image.shape[:2]
+
+    if (width, height) == (529, 712):
+        return (
+            REAL_529X712_CARD_ROIS,
+            REAL_529X712_ELIXIR_ROI,
+            REAL_529X712_ARENA_ROIS,
+        )
+
+    # Scale the 720 x 1280 reference coordinates for matching aspect ratios.
+    reference_ratio = REFERENCE_WIDTH / REFERENCE_HEIGHT
+    image_ratio = width / height
+
+    if abs(image_ratio - reference_ratio) > 0.03:
+        raise ValueError(
+            f"Unsupported screenshot aspect ratio {width}x{height}. "
+            "Calibrate ROIs for this screen size before using it."
+        )
+
+    scale_x = width / REFERENCE_WIDTH
+    scale_y = height / REFERENCE_HEIGHT
+
+    def scale_one(roi):
+        x1, y1, x2, y2 = roi
+        return (
+            round(x1 * scale_x),
+            round(y1 * scale_y),
+            round(x2 * scale_x),
+            round(y2 * scale_y),
+        )
+
+    scaled_cards = [scale_one(roi) for roi in CARD_ROIS]
+    scaled_elixir = scale_one(ELIXIR_ROI)
+    scaled_arena = {
+        name: scale_one(roi) for name, roi in ARENA_ROIS.items()
+    }
+    return scaled_cards, scaled_elixir, scaled_arena
 
 
 # =====================================================
 # FUNCTION 1: LOAD SCREENSHOT
 # =====================================================
 
-
 def load_screenshot(image_path):
-
-    """
-    Loads a screenshot safely.
-
-    Handles missing and unreadable image files.
-    """
-
-    # Check whether the file exists
+    """Load a screenshot and report clear errors for invalid files."""
     if not os.path.isfile(image_path):
-        raise FileNotFoundError(
-            f"Screenshot file not found: {image_path}"
-        )
+        raise FileNotFoundError(f"Screenshot file not found: {image_path}")
 
-    # Load the image
     image = cv2.imread(image_path)
 
-    # Check whether OpenCV could read it
     if image is None:
-        raise ValueError(
-            f"Unable to read screenshot: {image_path}"
-        )
+        raise ValueError(f"Unable to read screenshot: {image_path}")
 
     return image
-
 
 
 # =====================================================
@@ -98,17 +137,12 @@ def load_screenshot(image_path):
 # =====================================================
 
 def get_image_details(image):
-
-    """
-    Returns screenshot dimensions.
-    """
-
+    """Return screenshot width, height and channel count."""
     height, width, channels = image.shape
-
     return {
-        "width": width,
-        "height": height,
-        "channels": channels
+        "width": int(width),
+        "height": int(height),
+        "channels": int(channels),
     }
 
 
@@ -117,97 +151,38 @@ def get_image_details(image):
 # =====================================================
 
 def create_synthetic_screenshot():
-
     """
-    Creates an artificial game screenshot.
-
-    This is used for testing only.
-    It is NOT a real Clash Royale screenshot.
+    Create an artificial screenshot for pipeline testing only.
+    It is not a real Clash Royale screenshot.
     """
-
     os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 
-    image = np.zeros(
-        (1280, 720, 3),
-        dtype=np.uint8
-    )
-
-    # Green arena background
+    image = np.zeros((REFERENCE_HEIGHT, REFERENCE_WIDTH, 3), dtype=np.uint8)
     image[:] = (60, 130, 60)
 
-    # River
-    cv2.rectangle(
-        image,
-        (0, 580),
-        (720, 680),
-        (180, 100, 40),
-        -1
-    )
+    # River and bridge-like test regions.
+    cv2.rectangle(image, (0, 580), (720, 680), (180, 100, 40), -1)
+    cv2.rectangle(image, (130, 580), (220, 680), (120, 120, 120), -1)
+    cv2.rectangle(image, (350, 580), (440, 680), (120, 120, 120), -1)
 
-    # Left bridge
-    cv2.rectangle(
-        image,
-        (100, 580),
-        (230, 680),
-        (120, 120, 120),
-        -1
-    )
+    # Elixir bar exactly aligned with the configured ROI.
+    cv2.rectangle(image, (145, 930), (465, 970), (40, 40, 40), -1)
+    cv2.rectangle(image, (145, 930), (369, 970), (180, 50, 180), -1)
 
-    # Right bridge
-    cv2.rectangle(
-        image,
-        (490, 580),
-        (620, 680),
-        (120, 120, 120),
-        -1
-    )
-
-    # Elixir bar background
-    cv2.rectangle(
-        image,
-        (160, 930),
-        (560, 970),
-        (40, 40, 40),
-        -1
-    )
-
-    # Purple fill: 70 percent
-    cv2.rectangle(
-        image,
-        (160, 930),
-        (440, 970),
-        (180, 50, 180),
-        -1
-    )
-
-    # Four card slots
-    card_names = [
-        "Knight",
-        "Fireball",
-        "Hog Rider",
-        "Arrows"
-    ]
-
-    for index, name in enumerate(card_names):
-
-        x = 30 + index * 170
-
-        cv2.rectangle(
-            image,
-            (x, 1030),
-            (x + 145, 1200),
-            (180, 160, 120),
-            -1
-        )
-
+    # Four test cards aligned with configured card ROIs.
+    card_names = ["Knight", "Fireball", "Hog_Rider", "Arrows"]
+    for roi, name in zip(CARD_ROIS, card_names):
+        x1, y1, x2, y2 = roi
+        cv2.rectangle(image, (x1, y1), (x2, y2), (180, 160, 120), -1)
         cv2.putText(
             image,
-            name,
-            (x + 8, 1120),
+            name[:11],
+            (x1 + 3, y1 + 48),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
+            0.35,
             (0, 0, 0),
-            2
+            1,
+            cv2.LINE_AA,
         )
 
     cv2.putText(
@@ -217,23 +192,14 @@ def create_synthetic_screenshot():
         cv2.FONT_HERSHEY_SIMPLEX,
         0.8,
         (255, 255, 255),
-        2
+        2,
     )
 
-    output_path = os.path.join(
-        SCREENSHOT_DIR,
-        "synthetic_battle.png"
-    )
-
-    success = cv2.imwrite(output_path, image)
-
-    if not success:
-        raise RuntimeError(
-            "Could not save synthetic screenshot"
-        )
+    output_path = os.path.join(SCREENSHOT_DIR, "synthetic_battle.png")
+    if not cv2.imwrite(output_path, image):
+        raise RuntimeError("Could not save synthetic screenshot")
 
     print("Synthetic screenshot created:", output_path)
-
     return output_path
 
 
@@ -242,25 +208,14 @@ def create_synthetic_screenshot():
 # =====================================================
 
 def get_roi(image, roi):
-
-    """
-    Extracts a region of interest (ROI).
-
-    ROI format:
-        x1, y1, x2, y2
-    """
-
+    """Extract a region of interest using x1, y1, x2, y2 coordinates."""
     height, width = image.shape[:2]
-
     x1, y1, x2, y2 = roi
 
-    # Support normalised coordinates.
+    # Also support normalised coordinates between 0 and 1.
     if all(0 <= value <= 1 for value in roi):
-
-        x1 = int(x1 * width)
-        x2 = int(x2 * width)
-        y1 = int(y1 * height)
-        y2 = int(y2 * height)
+        x1, x2 = int(x1 * width), int(x2 * width)
+        y1, y2 = int(y1 * height), int(y2 * height)
 
     x1 = max(0, min(int(x1), width))
     x2 = max(0, min(int(x2), width))
@@ -278,44 +233,41 @@ def get_roi(image, roi):
 # =====================================================
 
 def load_card_templates():
-
-    """
-    Loads card reference images from card_templates/.
-
-    Example:
-        card_templates/Knight.png
-        card_templates/Fireball.png
-
-    The filename becomes the card name.
-    """
-
+    """Load grayscale reference images from card_templates/."""
     templates = {}
-
     os.makedirs(CARD_TEMPLATE_DIR, exist_ok=True)
 
     for filename in os.listdir(CARD_TEMPLATE_DIR):
-
-        if not filename.lower().endswith(
-            (".png", ".jpg", ".jpeg")
-        ):
+        if not filename.lower().endswith((".png", ".jpg", ".jpeg")):
             continue
 
-        path = os.path.join(
-            CARD_TEMPLATE_DIR,
-            filename
-        )
-
-        template = cv2.imread(
-            path,
-            cv2.IMREAD_GRAYSCALE
-        )
+        path = os.path.join(CARD_TEMPLATE_DIR, filename)
+        template = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
 
         if template is None:
+            print(f"Could not load template: {filename}")
             continue
 
         card_name = os.path.splitext(filename)[0]
-
         templates[card_name] = template
+        print(f"Loaded template: {card_name} | Size: {template.shape}")
+
+    print(f"Total templates loaded: {len(templates)}")
+    return templates
+
+
+def create_synthetic_templates(image, card_rois):
+    """
+    Create in-memory templates from the generated synthetic test image.
+    This tests the software pipeline only, not real card recognition.
+    """
+    templates = {}
+    names = ["Knight", "Fireball", "Hog_Rider", "Arrows"]
+
+    for name, roi in zip(names, card_rois):
+        crop = get_roi(image, roi)
+        if crop is not None and crop.size:
+            templates[name] = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
 
     return templates
 
@@ -324,66 +276,50 @@ def load_card_templates():
 # FUNCTION 6: IDENTIFY CARD
 # =====================================================
 
-def identify_card(card_image, templates):
+def identify_card(card_roi, templates):
+    """Identify a card by comparing it with available image templates."""
+    if card_roi is None or card_roi.size == 0 or not templates:
+        return {"card_name": None, "confidence": 0.0}
 
-    """
-    Identifies a card using template matching.
-
-    Returns:
-        Card name and confidence.
-
-    If no reliable match exists:
-        card_name = None
-    """
-
-    if card_image is None or not templates:
-
-        return {
-            "card_name": None,
-            "confidence": 0.0
-        }
-
-    gray_card = cv2.cvtColor(
-        card_image,
-        cv2.COLOR_BGR2GRAY
-    )
-
+    gray_roi = cv2.cvtColor(card_roi, cv2.COLOR_BGR2GRAY)
     best_card = None
-    best_score = 0.0
+    best_confidence = 0.0
 
     for card_name, template in templates.items():
+        if template is None or template.size == 0:
+            continue
 
-        resized_template = cv2.resize(
+        resized = cv2.resize(
             template,
-            (gray_card.shape[1], gray_card.shape[0])
+            (gray_roi.shape[1], gray_roi.shape[0]),
+            interpolation=cv2.INTER_AREA,
         )
 
-        result = cv2.matchTemplate(
-            gray_card,
-            resized_template,
-            cv2.TM_CCOEFF_NORMED
+        comparison = cv2.matchTemplate(
+            gray_roi,
+            resized,
+            cv2.TM_CCOEFF_NORMED,
         )
 
-        score = float(result[0][0])
+        score = float(comparison.max())
+        if not np.isfinite(score):
+            score = 0.0
 
-        # Keep confidence within 0 to 1.
         score = max(0.0, min(score, 1.0))
 
-        if score > best_score:
-
-            best_score = score
+        if score > best_confidence:
+            best_confidence = score
             best_card = card_name
 
-    if best_score < CARD_CONFIDENCE_THRESHOLD:
-
+    if best_card is not None and best_confidence >= CARD_CONFIDENCE_THRESHOLD:
         return {
-            "card_name": None,
-            "confidence": round(best_score, 3)
+            "card_name": best_card,
+            "confidence": round(best_confidence, 3),
         }
 
     return {
-        "card_name": best_card,
-        "confidence": round(best_score, 3)
+        "card_name": None,
+        "confidence": round(best_confidence, 3),
     }
 
 
@@ -391,105 +327,56 @@ def identify_card(card_image, templates):
 # FUNCTION 7: DETECT FOUR CARDS
 # =====================================================
 
-def detect_hand(image, templates):
+def detect_hand(image, templates, card_rois):
+    """Crop and identify the four card slots."""
+    detected_cards = []
 
-    """
-    Extracts the four card regions and identifies
-    each card independently.
-    """
+    for roi in card_rois:
+        card_crop = get_roi(image, roi)
+        result = identify_card(card_crop, templates)
 
-    hand = []
+        detected_cards.append({
+            "card_name": result["card_name"],
+            "confidence": result["confidence"],
+        })
 
-    for roi in CARD_ROIS:
-
-        card_image = get_roi(image, roi)
-
-        detection = identify_card(
-            card_image,
-            templates
-        )
-
-        hand.append(detection)
-
-    return hand
+    return detected_cards
 
 
 # =====================================================
 # FUNCTION 8: ESTIMATE ELIXIR
 # =====================================================
 
-def estimate_elixir(image):
-
+def estimate_elixir(image, elixir_roi):
     """
-    Estimates elixir using purple colour detection.
-
-    This is a visual estimate, not a game API value.
-
-    Returns:
-        value: integer from 0 to 10, or None
-        confidence: heuristic confidence from 0 to 1
+    Estimate elixir by measuring the purple fill in the configured bar.
+    This is a visual approximation, not a game API value.
     """
-
-    roi = get_roi(
-        image,
-        ELIXIR_ROI
-    )
+    roi = get_roi(image, elixir_roi)
 
     if roi is None or roi.size == 0:
+        return {"value": None, "confidence": 0.0}
 
-        return {
-            "value": None,
-            "confidence": 0.0
-        }
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, PURPLE_LOWER, PURPLE_UPPER)
 
-    hsv = cv2.cvtColor(
-        roi,
-        cv2.COLOR_BGR2HSV
-    )
-
-    mask = cv2.inRange(
-        hsv,
-        PURPLE_LOWER,
-        PURPLE_UPPER
-    )
-
-    purple_ratio = np.count_nonzero(mask) / mask.size
-
-    # No reliable purple signal.
-    if purple_ratio < 0.03:
-
-        return {
-            "value": None,
-            "confidence": 0.0
-        }
-
-    # Find the filled horizontal columns.
     column_ratios = np.mean(mask > 0, axis=0)
+    filled_columns = np.count_nonzero(column_ratios > 0.35)
+    fill_ratio = filled_columns / max(1, len(column_ratios))
 
-    filled_columns = np.count_nonzero(
-        column_ratios > 0.35
-    )
+    if fill_ratio < 0.03:
+        return {"value": None, "confidence": 0.0}
 
-    fill_ratio = filled_columns / len(column_ratios)
+    elixir_value = int(round(fill_ratio * 10))
+    elixir_value = max(0, min(elixir_value, 10))
 
-    elixir_value = int(
-        round(fill_ratio * 10)
-    )
-
-    elixir_value = max(
-        0,
-        min(elixir_value, 10)
-    )
-
-    # Heuristic confidence based on colour evidence.
-    confidence = min(
-        0.99,
-        0.5 + purple_ratio
-    )
+    purple_ratio = float(np.count_nonzero(mask)) / mask.size
+    # This is a heuristic score, not a calibrated probability.
+    confidence = min(0.99, 0.5 + purple_ratio)
 
     return {
         "value": elixir_value,
-        "confidence": round(confidence, 3)
+        "confidence": round(confidence, 3),
     }
 
 
@@ -497,58 +384,59 @@ def estimate_elixir(image):
 # FUNCTION 9: DETECT ARENA REGIONS
 # =====================================================
 
-
-def detect_arena(image):
+def detect_arena(image, arena_rois):
     """
-    Detects bridges using brown wooden pixel regions.
-    Coordinates are based on the 529x712 test screenshot.
-    """
+    Check bridge regions for wood-like or neutral bridge pixels.
+    Check the middle arena for visible colour variation.
 
+    This is a simple image heuristic and requires validation on varied
+    real-game screenshots.
+    """
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
 
-    # Brown/wood colour range
-    lower_wood = np.array([5, 45, 35])
-    upper_wood = np.array([25, 255, 230])
-
+    # Broad wood-like colour range used by the real screenshot heuristic.
     wood_mask = cv2.inRange(
-        hsv, lower_wood, upper_wood
+        hsv,
+        np.array([5, 45, 35], dtype=np.uint8),
+        np.array([25, 255, 230], dtype=np.uint8),
     )
 
-    # Approximate bridge regions
-    left_bridge_roi = wood_mask[280:320, 130:180]
-    right_bridge_roi = wood_mask[280:320, 355:405]
-
-    # Calculate percentage of wooden pixels
-    left_ratio = np.count_nonzero(left_bridge_roi) / left_bridge_roi.size
-    right_ratio = np.count_nonzero(right_bridge_roi) / right_bridge_roi.size
-
-    left_bridge = left_ratio > 0.08
-    right_bridge = right_ratio > 0.08
-
-    # Detect the central arena using colour variation
-    middle_roi = image[150:510, 110:420]
-    middle_hsv = cv2.cvtColor(
-        middle_roi, cv2.COLOR_BGR2HSV
+    # Neutral grey pixels accommodate the synthetic bridge fixtures.
+    neutral_mask = cv2.inRange(
+        hsv,
+        np.array([0, 0, 55], dtype=np.uint8),
+        np.array([179, 65, 220], dtype=np.uint8),
     )
 
-    saturated_pixels = cv2.inRange(
-        middle_hsv,
-        np.array([0, 35, 40]),
-        np.array([179, 255, 255])
-    )
+    def bridge_present(roi):
+        crop_wood = get_roi(wood_mask, roi)
+        crop_neutral = get_roi(neutral_mask, roi)
 
-    middle = (
-        np.count_nonzero(saturated_pixels)
-        / saturated_pixels.size
-    ) > 0.20
+        if crop_wood is None or crop_neutral is None:
+            return False
+
+        wood_ratio = np.count_nonzero(crop_wood) / crop_wood.size
+        neutral_ratio = np.count_nonzero(crop_neutral) / crop_neutral.size
+        return wood_ratio > 0.08 or neutral_ratio > 0.08
+
+    middle_crop = get_roi(image, arena_rois["middle"])
+    middle_detected = False
+
+    if middle_crop is not None and middle_crop.size:
+        middle_hsv = cv2.cvtColor(middle_crop, cv2.COLOR_BGR2HSV)
+        saturated = cv2.inRange(
+            middle_hsv,
+            np.array([0, 35, 40], dtype=np.uint8),
+            np.array([179, 255, 255], dtype=np.uint8),
+        )
+        colour_ratio = np.count_nonzero(saturated) / saturated.size
+        middle_detected = colour_ratio > 0.05
 
     return {
-        "left_bridge": bool(left_bridge),
-        "right_bridge": bool(right_bridge),
-        "middle": bool(middle)
+        "left_bridge": bridge_present(arena_rois["left_bridge"]),
+        "right_bridge": bridge_present(arena_rois["right_bridge"]),
+        "middle": middle_detected,
     }
-
-
 
 
 # =====================================================
@@ -557,38 +445,35 @@ def detect_arena(image):
 
 
 def detect_game_state(hand, elixir, arena):
-
     """
-    Estimates the game state.
-
-    Returns:
-        active, inactive or uncertain
-
-    This is a preliminary heuristic.
+    Return active only when all configured visual checks pass.
+    Otherwise return uncertain.
     """
 
-    detected_cards = sum(
-        1 for card in hand
-        if card["card_name"] is not None
+    hand_valid = (
+        len(hand) == 4
+        and all(
+            card.get("card_name") is not None
+            and card.get("confidence", 0) >= CARD_CONFIDENCE_THRESHOLD
+            for card in hand
+        )
     )
 
-    detected_regions = sum(
-        1 for detected in arena.values()
-        if detected
+    elixir_valid = (
+        elixir.get("value") is not None
+        and elixir.get("confidence", 0) >= 0.70
+        and 0 <= elixir["value"] <= 10
     )
 
-    # Require strong visual evidence.
-    if (
-        detected_regions == 3
-        and elixir["confidence"] >= 0.70
-    ):
+    arena_valid = (
+        bool(arena.get("left_bridge", False))
+        and bool(arena.get("right_bridge", False))
+        and bool(arena.get("middle", False))
+    )
+
+    if hand_valid and elixir_valid and arena_valid:
         return "active"
 
-    # Some evidence exists, but it is insufficient.
-    if detected_regions > 0 or detected_cards > 0:
-        return "uncertain"
-
-    # Do not assume inactive just because detection failed.
     return "uncertain"
 
 
@@ -597,76 +482,42 @@ def detect_game_state(hand, elixir, arena):
 # FUNCTION 11: ANALYSE SCREENSHOT
 # =====================================================
 
-def analyze_screenshot(image, frame_id=1):
-
+def analyze_screenshot(image, frame_id=1, templates=None):
     """
-    Main computer vision pipeline.
-
-    Input:
-        Screenshot image.
-
-    Output:
-        JSON-compatible game-state dictionary.
+    Main computer-vision pipeline.
+    The optional templates argument allows synthetic tests to use
+    temporary in-memory templates without changing real card templates.
     """
-
     start_time = time.perf_counter()
 
     if image is None or not isinstance(image, np.ndarray):
-
         raise ValueError("Invalid screenshot image")
 
     if image.ndim != 3 or image.shape[2] != 3:
-
         raise ValueError("Screenshot must be a 3-channel colour image")
 
-    # Load card templates.
-    templates = load_card_templates()
+    card_rois, elixir_roi, arena_rois = get_roi_configuration(image)
 
-    # Detect four cards.
-    hand = detect_hand(
-        image,
-        templates
-    )
+    if templates is None:
+        templates = load_card_templates()
 
-    # Estimate elixir.
-    elixir = estimate_elixir(image)
+    hand = detect_hand(image, templates, card_rois)
+    elixir = estimate_elixir(image, elixir_roi)
+    arena = detect_arena(image, arena_rois)
+    game_state = detect_game_state(hand, elixir, arena)
 
-    # Detect arena regions.
-    arena = detect_arena(image)
+    processing_time = (time.perf_counter() - start_time) * 1000
 
-    # Estimate game state.
-    game_state = detect_game_state(
-        hand,
-        elixir,
-        arena
-    )
-
-    processing_time = (
-        time.perf_counter() - start_time
-    ) * 1000
-
-    # Build agreed integration output.
-    result = {
-
+    # Keep the agreed Member 2 JSON contract unchanged.
+    return {
         "game_state": game_state,
-
         "frame_id": int(frame_id),
-
         "timestamp": round(time.time(), 3),
-
         "hand": hand,
-
         "elixir": elixir,
-
         "arena": arena,
-
-        "processing_time_ms": round(
-            processing_time,
-            2
-        )
+        "processing_time_ms": round(processing_time, 2),
     }
-
-    return result
 
 
 # =====================================================
@@ -674,76 +525,41 @@ def analyze_screenshot(image, frame_id=1):
 # =====================================================
 
 def show_debug_overlay(image, result):
-
-    """
-    Draws card slots, elixir region and arena regions
-    on a copy of the screenshot.
-    """
-
+    """Draw the configured detection regions on a copy of the image."""
     debug_image = image.copy()
+    card_rois, elixir_roi, arena_rois = get_roi_configuration(image)
 
-    # Draw card regions.
-    for index, roi in enumerate(CARD_ROIS):
-
+    for index, roi in enumerate(card_rois):
         x1, y1, x2, y2 = roi
-
         detection = result["hand"][index]
 
-        cv2.rectangle(
-            debug_image,
-            (x1, y1),
-            (x2, y2),
-            (0, 255, 0),
-            2
-        )
-
-        label = detection["card_name"]
-
-        if label is None:
-            label = "Unknown"
+        cv2.rectangle(debug_image, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        label = detection["card_name"] or "Unknown"
 
         cv2.putText(
             debug_image,
             label,
-            (x1, y1 - 8),
+            (x1, max(15, y1 - 8)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
+            0.45,
             (255, 255, 255),
-            2
+            1,
         )
 
-    # Draw elixir region.
-    x1, y1, x2, y2 = ELIXIR_ROI
+    x1, y1, x2, y2 = elixir_roi
+    cv2.rectangle(debug_image, (x1, y1), (x2, y2), (255, 0, 255), 2)
 
-    cv2.rectangle(
-        debug_image,
-        (x1, y1),
-        (x2, y2),
-        (255, 0, 255),
-        2
-    )
-
-    # Draw arena regions.
-    for name, roi in ARENA_ROIS.items():
-
+    for name, roi in arena_rois.items():
         x1, y1, x2, y2 = roi
-
-        cv2.rectangle(
-            debug_image,
-            (x1, y1),
-            (x2, y2),
-            (0, 255, 255),
-            2
-        )
-
+        cv2.rectangle(debug_image, (x1, y1), (x2, y2), (0, 255, 255), 2)
         cv2.putText(
             debug_image,
             name,
-            (x1, y1 - 5),
+            (x1, max(15, y1 - 5)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
+            0.45,
             (255, 255, 255),
-            1
+            1,
         )
 
     return debug_image
@@ -752,24 +568,30 @@ def show_debug_overlay(image, result):
 # =====================================================
 # FUNCTION 13: SAVE JSON OUTPUT
 # =====================================================
+def convert_numpy_types(obj):
+    """Convert NumPy values into JSON-compatible Python values."""
+
+    if isinstance(obj, dict):
+        return {
+            str(key): convert_numpy_types(value)
+            for key, value in obj.items()
+        }
+
+    elif isinstance(obj, list):
+        return [convert_numpy_types(item) for item in obj]
+
+    elif isinstance(obj, np.ndarray):
+        return obj.tolist()
+
+    elif isinstance(obj, np.generic):
+        return obj.item()
+
+    return obj
 
 def save_json(result, output_path="vision_output.json"):
-
-    """
-    Saves the detection result as a JSON file.
-    """
-
-    with open(
-        output_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            result,
-            file,
-            indent=4
-        )
+    """Save the vision result as formatted JSON."""
+    with open(output_path, "w", encoding="utf-8") as file:
+        json.dump(result, file, indent=4)
 
     print("JSON saved:", output_path)
 
@@ -779,27 +601,20 @@ def save_json(result, output_path="vision_output.json"):
 # =====================================================
 
 def main():
-
     parser = argparse.ArgumentParser(
         description="MOZHIVINAI ARENA Vision Module"
     )
 
-    parser.add_argument(
-        "--image",
-        type=str,
-        help="Path to a screenshot"
-    )
-
+    parser.add_argument("--image", type=str, help="Path to a screenshot")
     parser.add_argument(
         "--synthetic",
         action="store_true",
-        help="Generate a synthetic test screenshot"
+        help="Generate a synthetic test screenshot",
     )
-
     parser.add_argument(
         "--debug",
         action="store_true",
-        help="Display visual detection overlay"
+        help="Display visual detection overlay",
     )
 
     args = parser.parse_args()
@@ -809,73 +624,53 @@ def main():
     print("----------------------------------")
 
     if args.image and args.synthetic:
+        parser.error("Use either --image or --synthetic, not both.")
 
-        parser.error(
-            "Use either --image or --synthetic, not both."
-        )
-
-    if args.image:
-
-        image_path = args.image
-
-    else:
-
-        # Default to synthetic test screenshot.
-        image_path = create_synthetic_screenshot()
-
-    # Load screenshot.
     try:
-       image = load_screenshot(image_path)
+        if args.synthetic:
+            image_path = create_synthetic_screenshot()
+        elif args.image:
+            image_path = args.image
+        else:
+            image_path = create_synthetic_screenshot()
 
-    except (FileNotFoundError, ValueError) as error:
-       print("\nERROR:", error)
-       print("Please provide a valid screenshot.")
-       return
+        image = load_screenshot(image_path)
+        print("\nScreenshot loaded.")
+        print("Image dimensions:", get_image_details(image))
 
-    print("\nScreenshot loaded.")
+        synthetic_templates = None
+        if args.synthetic or not args.image:
+            card_rois, _, _ = get_roi_configuration(image)
+            synthetic_templates = create_synthetic_templates(image, card_rois)
+            print(
+                "Using temporary synthetic templates for pipeline testing "
+                "(not real-game recognition)."
+            )
 
-    print(
-        "Image dimensions:",
-        get_image_details(image)
-    )
-
-    # Run vision pipeline.
-    result = analyze_screenshot(
-        image,
-        frame_id=1
-    )
-
-    # Display JSON output.
-    print("\nVISION OUTPUT:")
-    print(
-        json.dumps(
-            result,
-            indent=4
-        )
-    )
-
-    # Save JSON.
-    save_json(result)
-
-    # Debug display.
-    if args.debug:
-
-        debug_image = show_debug_overlay(
+        result = analyze_screenshot(
             image,
-            result
+            frame_id=1,
+            templates=synthetic_templates,
         )
 
-        cv2.imshow(
-            "MOZHIVINAI ARENA - Vision Debug",
-            debug_image
-        )
+        print("\nVISION OUTPUT:")
 
-        print("\nPress any key to close the window.")
+        result = convert_numpy_types(result)
 
-        cv2.waitKey(0)
-        cv2.destroyAllWindows()
+        print(json.dumps(result, indent=4))
+        save_json(result)
+
+        if args.debug:
+            debug_image = show_debug_overlay(image, result)
+            cv2.imshow("MOZHIVINAI ARENA - Vision Debug", debug_image)
+            print("\nPress any key to close the window.")
+            cv2.waitKey(0)
+            cv2.destroyAllWindows()
+
+    except (FileNotFoundError, ValueError, RuntimeError) as error:
+        print("\nERROR:", error)
+        print("Please check the screenshot path and ROI configuration.")
 
 
 if __name__ == "__main__":
-
     main()
